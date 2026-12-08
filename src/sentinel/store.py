@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -17,8 +18,20 @@ class Store:
         connection.row_factory = sqlite3.Row
         return connection
 
+    @contextmanager
+    def session(self):
+        connection = self.connect()
+        try:
+            yield connection
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
     def initialize(self) -> None:
-        with self.connect() as connection:
+        with self.session() as connection:
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS api_keys (
@@ -43,7 +56,7 @@ class Store:
     def create_key(self, name: str, key_hash: str, scopes: list[str]) -> dict:
         key_id = str(uuid4())
         created_at = datetime.now(UTC).isoformat()
-        with self.connect() as connection:
+        with self.session() as connection:
             connection.execute(
                 """
                 INSERT INTO api_keys (id, name, key_hash, scopes_json, created_at)
@@ -61,7 +74,7 @@ class Store:
         }
 
     def get_key_by_hash(self, key_hash: str) -> dict | None:
-        with self.connect() as connection:
+        with self.session() as connection:
             row = connection.execute(
                 "SELECT * FROM api_keys WHERE key_hash = ? AND revoked_at IS NULL",
                 (key_hash,),
@@ -75,7 +88,7 @@ class Store:
         }
 
     def list_keys(self) -> list[dict]:
-        with self.connect() as connection:
+        with self.session() as connection:
             rows = connection.execute(
                 """
                 SELECT id, name, scopes_json, created_at, revoked_at
@@ -95,7 +108,7 @@ class Store:
 
     def revoke_key(self, key_id: str) -> bool:
         revoked_at = datetime.now(UTC).isoformat()
-        with self.connect() as connection:
+        with self.session() as connection:
             cursor = connection.execute(
                 "UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
                 (revoked_at, key_id),
@@ -106,7 +119,7 @@ class Store:
         return False
 
     def audit(self, event_type: str, subject_id: str | None, details: dict) -> None:
-        with self.connect() as connection:
+        with self.session() as connection:
             connection.execute(
                 """
                 INSERT INTO audit_events (id, event_type, subject_id, details_json, created_at)
@@ -122,7 +135,7 @@ class Store:
             )
 
     def list_audit_events(self, limit: int = 100) -> list[dict]:
-        with self.connect() as connection:
+        with self.session() as connection:
             rows = connection.execute(
                 """
                 SELECT id, event_type, subject_id, details_json, created_at
